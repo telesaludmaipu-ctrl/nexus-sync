@@ -199,18 +199,24 @@ def main_app():
 
     personal_data = obtener_datos(sh_service, 'Personal!A2:D')
     opciones_personal = {}
-    mapeo_personal = {} 
+    mapeo_personal = {}
+    personal_por_sector = {}
     
     for row in personal_data:
         if len(row) >= 2:
-            nombre = row[0]
+            nombre = row[0].strip()
             correo = row[1].strip()
-            sector = row[2] if len(row) >= 3 else "Sin Sector"
-            estamento = row[3] if len(row) >= 4 else "Sin Estamento"
+            sector = row[2].strip() if len(row) >= 3 and row[2].strip() else "Sin Sector"
+            estamento = row[3].strip() if len(row) >= 4 and row[3].strip() else "Sin Estamento"
             
             etiqueta = f"{nombre} | {sector} ({correo})"
             opciones_personal[etiqueta] = correo
             mapeo_personal[correo] = {'sector': sector, 'estamento': estamento, 'nombre': nombre}
+            personal_por_sector.setdefault(sector, [])
+            if etiqueta not in personal_por_sector[sector]:
+                personal_por_sector[sector].append(etiqueta)
+
+    sectores_disponibles = sorted(personal_por_sector.keys())
 
     # CONTROL DE ACCESOS SEGÚN ROL
     es_directivo = (st.session_state.get('rol_actual') == 'Directivo')
@@ -229,30 +235,99 @@ def main_app():
             st.info("👑 **Modo Directivo:** Tu reunión se creará y convocará de inmediato en el calendario institucional y a los participantes.")
         else:
             st.info("ℹ️ **Modo Funcionario / Encargado:** Tu reunión quedará registrada como **Pendiente** y se enviará un aviso por correo a la Dirección para su debida autorización.")
-            
-        with st.form("form_agendar", clear_on_submit=True):
+
+        if "ag_feedback" in st.session_state:
+            tipo_fb, msg_fb = st.session_state.pop("ag_feedback")
+            if tipo_fb == "success":
+                st.success(msg_fb)
+            else:
+                st.warning(msg_fb)
+
+        if st.session_state.pop("limpiar_agendar", False):
+            st.session_state["ag_titulo"] = ""
+            st.session_state["ag_sala"] = lista_salas[0] if lista_salas else ""
+            st.session_state["ag_sala_ext"] = ""
+            st.session_state["ag_guardar_sala"] = False
+            st.session_state["ag_sectores"] = []
+            st.session_state["ag_sectores_prev"] = []
+            st.session_state["ag_participantes"] = []
+            st.session_state["ag_correos_ext"] = ""
+
+        if "ag_fecha" in st.session_state and st.session_state["ag_fecha"] < datetime.date.today():
+            st.session_state["ag_fecha"] = datetime.date.today()
+
+        if "ag_sectores" not in st.session_state:
+            st.session_state["ag_sectores"] = []
+        else:
+            st.session_state["ag_sectores"] = [s for s in st.session_state["ag_sectores"] if s in sectores_disponibles]
+
+        if "ag_sectores_prev" not in st.session_state:
+            st.session_state["ag_sectores_prev"] = list(st.session_state["ag_sectores"])
+        else:
+            st.session_state["ag_sectores_prev"] = [s for s in st.session_state["ag_sectores_prev"] if s in sectores_disponibles]
+
+        if "ag_participantes" not in st.session_state:
+            st.session_state["ag_participantes"] = []
+        else:
+            st.session_state["ag_participantes"] = [p for p in st.session_state["ag_participantes"] if p in opciones_personal]
+
+        def sincronizar_sectores_agendar():
+            actuales = st.session_state.get("ag_sectores", [])
+            previos = st.session_state.get("ag_sectores_prev", [])
+            participantes = list(st.session_state.get("ag_participantes", []))
+
+            for sec in [s for s in actuales if s not in previos]:
+                for etiq in personal_por_sector.get(sec, []):
+                    if etiq not in participantes:
+                        participantes.append(etiq)
+
+            for sec in [s for s in previos if s not in actuales]:
+                etiqs_sec = set(personal_por_sector.get(sec, []))
+                participantes = [p for p in participantes if p not in etiqs_sec]
+
+            st.session_state["ag_participantes"] = participantes
+            st.session_state["ag_sectores_prev"] = list(actuales)
+
+        with st.container(border=True):
             st.write("Agendar una nueva reunión:")
-            titulo = st.text_input("Título de la Reunión")
-            sala_seleccionada = st.selectbox("Seleccionar Sala", lista_salas)
+            titulo = st.text_input("Título de la Reunión", key="ag_titulo")
+            sala_seleccionada = st.selectbox("Seleccionar Sala", lista_salas, key="ag_sala")
             
             sala_final = sala_seleccionada
             guardar_sala = False
             if sala_seleccionada == "➕ Otra (Externa / Nueva)":
-                sala_final = st.text_input("Escribe el nombre de la sala o ubicación externa:")
-                guardar_sala = st.checkbox("Guardar esta sala en el sistema para futuras reuniones")
+                sala_final = st.text_input("Escribe el nombre de la sala o ubicación externa:", key="ag_sala_ext")
+                guardar_sala = st.checkbox("Guardar esta sala en el sistema para futuras reuniones", key="ag_guardar_sala")
             
             col1, col2 = st.columns(2)
             with col1:
-                fecha = st.date_input("Fecha", min_value=datetime.date.today())
+                fecha = st.date_input("Fecha", min_value=datetime.date.today(), key="ag_fecha")
             with col2:
-                hora_inicio = st.time_input("Hora de Inicio", value=datetime.time(10, 0))
-                hora_fin = st.time_input("Hora de Fin", value=datetime.time(11, 0))
+                hora_inicio = st.time_input("Hora de Inicio", value=datetime.time(10, 0), key="ag_hora_inicio")
+                hora_fin = st.time_input("Hora de Fin", value=datetime.time(11, 0), key="ag_hora_fin")
                 
-            participantes_sel = st.multiselect("Participantes (Personal Interno)", list(opciones_personal.keys()))
-            correos_externos = st.text_input("Correos Externos (Opcional, separados por coma)")
+            st.multiselect(
+                "🏢 Seleccionar por Sector (agrega automáticamente a todos los funcionarios del sector)",
+                options=sectores_disponibles,
+                format_func=lambda s: f"{s} ({len(personal_por_sector[s])} funcionarios)",
+                key="ag_sectores",
+                on_change=sincronizar_sectores_agendar,
+                placeholder="Elige uno o más sectores..."
+            )
+
+            participantes_sel = st.multiselect(
+                "Participantes (Personal Interno)",
+                options=list(opciones_personal.keys()),
+                key="ag_participantes",
+                placeholder="Selecciona participantes o elige un sector arriba..."
+            )
+            if participantes_sel:
+                st.caption(f"👥 Total seleccionados: **{len(participantes_sel)}** funcionario(s) interno(s).")
+
+            correos_externos = st.text_input("Correos Externos (Opcional, separados por coma)", key="ag_correos_ext")
             
             submit_label = "Agendar y Convocar Reunión" if es_directivo else "Enviar Solicitud a Autorización Directiva"
-            if st.form_submit_button(submit_label):
+            if st.button(submit_label, key="btn_agendar_reunion", type="primary"):
                 if not titulo or not sala_final:
                     st.error("Título y Sala son obligatorios.")
                 elif hora_fin <= hora_inicio:
@@ -284,6 +359,7 @@ def main_app():
                         emails = [opciones_personal[lbl] for lbl in participantes_sel]
                         if correos_externos:
                             emails.extend([x.strip() for x in correos_externos.split(",") if x.strip()])
+                        emails = list(dict.fromkeys(emails))
                             
                         inicio_iso = inicio_dt.isoformat()
                         fin_iso = fin_dt.isoformat()
@@ -297,12 +373,14 @@ def main_app():
                                 requiere_autorizacion=requiere_autorizacion
                             )
                             if requiere_autorizacion:
-                                st.success("📋 Solicitud enviada exitosamente. Quedó registrada como PENDIENTE de autorización por la Dirección y se notificó al Director por correo.")
+                                st.session_state["ag_feedback"] = ("success", "📋 Solicitud enviada exitosamente. Quedó registrada como PENDIENTE de autorización por la Dirección y se notificó al Director por correo.")
                             else:
                                 if ok_mail:
-                                    st.success("🎉 Reunión agendada exitosamente e invitaciones enviadas a los correos.")
+                                    st.session_state["ag_feedback"] = ("success", "🎉 Reunión agendada exitosamente e invitaciones enviadas a los correos.")
                                 else:
-                                    st.warning(f"⚠️ Reunión registrada en calendario y planilla, pero hubo un detalle con el correo: {msg_mail}")
+                                    st.session_state["ag_feedback"] = ("warning", f"⚠️ Reunión registrada en calendario y planilla, pero hubo un detalle con el correo: {msg_mail}")
+                            st.session_state["limpiar_agendar"] = True
+                            st.rerun()
                         except Exception as e:
                             st.error(f"Error: {e}")
 
@@ -311,6 +389,9 @@ def main_app():
     # ----------------------------------------------------
     with tabs[1]:
         if st.button("🔄 Refrescar Lista"):
+            for k in list(st.session_state.keys()):
+                if k.startswith("edit_part_") or k.startswith("edit_sec_"):
+                    del st.session_state[k]
             st.rerun()
             
         reuniones_data = obtener_datos(sh_service, 'Reuniones!A1:I')
@@ -377,12 +458,54 @@ def main_app():
                     for lbl, c in opciones_personal.items():
                         if c in correos_actuales:
                             etiquetas_actuales.append(lbl)
+
+                    part_key = f"edit_part_{idx}"
+                    sec_key = f"edit_sec_{idx}"
+                    sec_prev_key = f"edit_sec_prev_{idx}"
+
+                    if part_key not in st.session_state:
+                        st.session_state[part_key] = etiquetas_actuales
+                    else:
+                        st.session_state[part_key] = [p for p in st.session_state[part_key] if p in opciones_personal]
+
+                    if sec_key not in st.session_state:
+                        st.session_state[sec_key] = []
+                    else:
+                        st.session_state[sec_key] = [s for s in st.session_state[sec_key] if s in sectores_disponibles]
+
+                    if sec_prev_key not in st.session_state:
+                        st.session_state[sec_prev_key] = list(st.session_state[sec_key])
+
+                    def sincronizar_sectores_editar(p_key=part_key, s_key=sec_key, sp_key=sec_prev_key):
+                        actuales = st.session_state.get(s_key, [])
+                        previos = st.session_state.get(sp_key, [])
+                        participantes = list(st.session_state.get(p_key, []))
+
+                        for sec in [s for s in actuales if s not in previos]:
+                            for etiq in personal_por_sector.get(sec, []):
+                                if etiq not in participantes:
+                                    participantes.append(etiq)
+
+                        for sec in [s for s in previos if s not in actuales]:
+                            etiqs_sec = set(personal_por_sector.get(sec, []))
+                            participantes = [p for p in participantes if p not in etiqs_sec]
+
+                        st.session_state[p_key] = participantes
+                        st.session_state[sp_key] = list(actuales)
+
+                    st.multiselect(
+                        "🏢 Agregar/Quitar por Sector Completo",
+                        options=sectores_disponibles,
+                        format_func=lambda s: f"{s} ({len(personal_por_sector[s])} funcionarios)",
+                        key=sec_key,
+                        on_change=sincronizar_sectores_editar,
+                        placeholder="Elige uno o más sectores para agregar o quitar..."
+                    )
                     
                     nuevos_participantes = st.multiselect(
                         "Participantes Internos", 
                         list(opciones_personal.keys()), 
-                        default=etiquetas_actuales,
-                        key=f"edit_part_{idx}"
+                        key=part_key
                     )
                     
                     col_btn1, col_btn2 = st.columns(2)
@@ -392,8 +515,12 @@ def main_app():
                             for c in correos_actuales:
                                 if c not in mapeo_personal and c not in nuevos_correos:
                                     nuevos_correos.append(c)
+                            nuevos_correos = list(dict.fromkeys(nuevos_correos))
                             
                             actualizar_participantes(cal_service, sh_service, fila[8], idx, nuevos_correos)
+                            st.session_state.pop(part_key, None)
+                            st.session_state.pop(sec_key, None)
+                            st.session_state.pop(sec_prev_key, None)
                             st.success("Participantes actualizados.")
                             st.rerun()
                     
