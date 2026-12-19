@@ -197,26 +197,107 @@ def main_app():
     lista_salas = [row[0] for row in salas_data if row]
     lista_salas.append("➕ Otra (Externa / Nueva)")
 
-    personal_data = obtener_datos(sh_service, 'Personal!A2:D')
+    personal_raw = obtener_datos(sh_service, 'Personal!A1:Z')
+    idx_nombre, idx_correo, idx_sector, idx_estamento, idx_programa = 0, 1, 2, 3, 4
+    personal_data = personal_raw
+
+    if personal_raw:
+        encabezados_norm = [h.strip().lower() for h in personal_raw[0]]
+        if any("correo" in h or "nombre" in h for h in encabezados_norm):
+            personal_data = personal_raw[1:]
+            for i_col, h in enumerate(encabezados_norm):
+                if "nombre" in h:
+                    idx_nombre = i_col
+                elif "correo" in h or "email" in h or "mail" in h:
+                    idx_correo = i_col
+                elif "sector" in h:
+                    idx_sector = i_col
+                elif "estamento" in h:
+                    idx_estamento = i_col
+                elif "programa" in h:
+                    idx_programa = i_col
+
     opciones_personal = {}
     mapeo_personal = {}
     personal_por_sector = {}
+    personal_por_programa = {}
+    prog_display_por_clave = {}
     
     for row in personal_data:
-        if len(row) >= 2:
-            nombre = row[0].strip()
-            correo = row[1].strip()
-            sector = row[2].strip() if len(row) >= 3 and row[2].strip() else "Sin Sector"
-            estamento = row[3].strip() if len(row) >= 4 and row[3].strip() else "Sin Estamento"
+        if len(row) > max(idx_nombre, idx_correo):
+            nombre = row[idx_nombre].strip()
+            correo = row[idx_correo].strip()
+            if not nombre or not correo:
+                continue
+            sector = row[idx_sector].strip() if len(row) > idx_sector and row[idx_sector].strip() else "Sin Sector"
+            estamento = row[idx_estamento].strip() if len(row) > idx_estamento and row[idx_estamento].strip() else "Sin Estamento"
             
             etiqueta = f"{nombre} | {sector} ({correo})"
             opciones_personal[etiqueta] = correo
-            mapeo_personal[correo] = {'sector': sector, 'estamento': estamento, 'nombre': nombre}
+
+            programas_persona = []
+            if len(row) > idx_programa and row[idx_programa].strip():
+                for p in row[idx_programa].split(";"):
+                    p_limpio = p.strip()
+                    if p_limpio:
+                        p_clave = p_limpio.upper()
+                        if p_clave not in prog_display_por_clave:
+                            prog_display_por_clave[p_clave] = p_limpio
+                        p_nombre = prog_display_por_clave[p_clave]
+                        if p_nombre not in programas_persona:
+                            programas_persona.append(p_nombre)
+                        personal_por_programa.setdefault(p_nombre, [])
+                        if etiqueta not in personal_por_programa[p_nombre]:
+                            personal_por_programa[p_nombre].append(etiqueta)
+
+            mapeo_personal[correo] = {
+                'sector': sector,
+                'estamento': estamento,
+                'nombre': nombre,
+                'programas': programas_persona
+            }
             personal_por_sector.setdefault(sector, [])
             if etiqueta not in personal_por_sector[sector]:
                 personal_por_sector[sector].append(etiqueta)
 
-    sectores_disponibles = sorted(personal_por_sector.keys())
+    sectores_disponibles = sorted(personal_por_sector.keys(), key=lambda x: x.upper())
+    programas_disponibles = sorted(personal_por_programa.keys(), key=lambda x: x.upper())
+
+    def sincronizar_grupos(p_key, s_key, sp_key, pr_key, prp_key):
+        sec_act = st.session_state.get(s_key, [])
+        sec_prev = st.session_state.get(sp_key, [])
+        prog_act = st.session_state.get(pr_key, [])
+        prog_prev = st.session_state.get(prp_key, [])
+        participantes = list(st.session_state.get(p_key, []))
+
+        for sec in [s for s in sec_act if s not in sec_prev]:
+            for etiq in personal_por_sector.get(sec, []):
+                if etiq not in participantes:
+                    participantes.append(etiq)
+        for prog in [pr for pr in prog_act if pr not in prog_prev]:
+            for etiq in personal_por_programa.get(prog, []):
+                if etiq not in participantes:
+                    participantes.append(etiq)
+
+        cubiertos_activos = set()
+        for sec in sec_act:
+            cubiertos_activos.update(personal_por_sector.get(sec, []))
+        for prog in prog_act:
+            cubiertos_activos.update(personal_por_programa.get(prog, []))
+
+        a_quitar = set()
+        for sec in [s for s in sec_prev if s not in sec_act]:
+            a_quitar.update(personal_por_sector.get(sec, []))
+        for prog in [pr for pr in prog_prev if pr not in prog_act]:
+            a_quitar.update(personal_por_programa.get(prog, []))
+
+        a_quitar -= cubiertos_activos
+        if a_quitar:
+            participantes = [p for p in participantes if p not in a_quitar]
+
+        st.session_state[p_key] = participantes
+        st.session_state[sp_key] = list(sec_act)
+        st.session_state[prp_key] = list(prog_act)
 
     # CONTROL DE ACCESOS SEGÚN ROL
     es_directivo = (st.session_state.get('rol_actual') == 'Directivo')
@@ -250,6 +331,8 @@ def main_app():
             st.session_state["ag_guardar_sala"] = False
             st.session_state["ag_sectores"] = []
             st.session_state["ag_sectores_prev"] = []
+            st.session_state["ag_programas"] = []
+            st.session_state["ag_programas_prev"] = []
             st.session_state["ag_participantes"] = []
             st.session_state["ag_correos_ext"] = ""
 
@@ -266,27 +349,20 @@ def main_app():
         else:
             st.session_state["ag_sectores_prev"] = [s for s in st.session_state["ag_sectores_prev"] if s in sectores_disponibles]
 
+        if "ag_programas" not in st.session_state:
+            st.session_state["ag_programas"] = []
+        else:
+            st.session_state["ag_programas"] = [p for p in st.session_state["ag_programas"] if p in programas_disponibles]
+
+        if "ag_programas_prev" not in st.session_state:
+            st.session_state["ag_programas_prev"] = list(st.session_state["ag_programas"])
+        else:
+            st.session_state["ag_programas_prev"] = [p for p in st.session_state["ag_programas_prev"] if p in programas_disponibles]
+
         if "ag_participantes" not in st.session_state:
             st.session_state["ag_participantes"] = []
         else:
             st.session_state["ag_participantes"] = [p for p in st.session_state["ag_participantes"] if p in opciones_personal]
-
-        def sincronizar_sectores_agendar():
-            actuales = st.session_state.get("ag_sectores", [])
-            previos = st.session_state.get("ag_sectores_prev", [])
-            participantes = list(st.session_state.get("ag_participantes", []))
-
-            for sec in [s for s in actuales if s not in previos]:
-                for etiq in personal_por_sector.get(sec, []):
-                    if etiq not in participantes:
-                        participantes.append(etiq)
-
-            for sec in [s for s in previos if s not in actuales]:
-                etiqs_sec = set(personal_por_sector.get(sec, []))
-                participantes = [p for p in participantes if p not in etiqs_sec]
-
-            st.session_state["ag_participantes"] = participantes
-            st.session_state["ag_sectores_prev"] = list(actuales)
 
         with st.container(border=True):
             st.write("Agendar una nueva reunión:")
@@ -305,21 +381,34 @@ def main_app():
             with col2:
                 hora_inicio = st.time_input("Hora de Inicio", value=datetime.time(10, 0), key="ag_hora_inicio")
                 hora_fin = st.time_input("Hora de Fin", value=datetime.time(11, 0), key="ag_hora_fin")
-                
-            st.multiselect(
-                "🏢 Seleccionar por Sector (agrega automáticamente a todos los funcionarios del sector)",
-                options=sectores_disponibles,
-                format_func=lambda s: f"{s} ({len(personal_por_sector[s])} funcionarios)",
-                key="ag_sectores",
-                on_change=sincronizar_sectores_agendar,
-                placeholder="Elige uno o más sectores..."
-            )
+
+            col_sec, col_prog = st.columns(2)
+            with col_sec:
+                st.multiselect(
+                    "🏢 Seleccionar por Sector",
+                    options=sectores_disponibles,
+                    format_func=lambda s: f"{s} ({len(personal_por_sector[s])} func.)",
+                    key="ag_sectores",
+                    on_change=sincronizar_grupos,
+                    args=("ag_participantes", "ag_sectores", "ag_sectores_prev", "ag_programas", "ag_programas_prev"),
+                    placeholder="Elige uno o más sectores..."
+                )
+            with col_prog:
+                st.multiselect(
+                    "🏥 Seleccionar por Programa",
+                    options=programas_disponibles,
+                    format_func=lambda p: f"{p} ({len(personal_por_programa[p])} func.)",
+                    key="ag_programas",
+                    on_change=sincronizar_grupos,
+                    args=("ag_participantes", "ag_sectores", "ag_sectores_prev", "ag_programas", "ag_programas_prev"),
+                    placeholder="Busca uno o más programas (ej. Cardiovascular)..."
+                )
 
             participantes_sel = st.multiselect(
                 "Participantes (Personal Interno)",
                 options=list(opciones_personal.keys()),
                 key="ag_participantes",
-                placeholder="Selecciona participantes o elige un sector arriba..."
+                placeholder="Selecciona participantes o elige un sector/programa arriba..."
             )
             if participantes_sel:
                 st.caption(f"👥 Total seleccionados: **{len(participantes_sel)}** funcionario(s) interno(s).")
@@ -390,7 +479,7 @@ def main_app():
     with tabs[1]:
         if st.button("🔄 Refrescar Lista"):
             for k in list(st.session_state.keys()):
-                if k.startswith("edit_part_") or k.startswith("edit_sec_"):
+                if k.startswith("edit_part_") or k.startswith("edit_sec_") or k.startswith("edit_prog_"):
                     del st.session_state[k]
             st.rerun()
             
@@ -462,6 +551,8 @@ def main_app():
                     part_key = f"edit_part_{idx}"
                     sec_key = f"edit_sec_{idx}"
                     sec_prev_key = f"edit_sec_prev_{idx}"
+                    prog_key = f"edit_prog_{idx}"
+                    prog_prev_key = f"edit_prog_prev_{idx}"
 
                     if part_key not in st.session_state:
                         st.session_state[part_key] = etiquetas_actuales
@@ -476,31 +567,35 @@ def main_app():
                     if sec_prev_key not in st.session_state:
                         st.session_state[sec_prev_key] = list(st.session_state[sec_key])
 
-                    def sincronizar_sectores_editar(p_key=part_key, s_key=sec_key, sp_key=sec_prev_key):
-                        actuales = st.session_state.get(s_key, [])
-                        previos = st.session_state.get(sp_key, [])
-                        participantes = list(st.session_state.get(p_key, []))
+                    if prog_key not in st.session_state:
+                        st.session_state[prog_key] = []
+                    else:
+                        st.session_state[prog_key] = [p for p in st.session_state[prog_key] if p in programas_disponibles]
 
-                        for sec in [s for s in actuales if s not in previos]:
-                            for etiq in personal_por_sector.get(sec, []):
-                                if etiq not in participantes:
-                                    participantes.append(etiq)
+                    if prog_prev_key not in st.session_state:
+                        st.session_state[prog_prev_key] = list(st.session_state[prog_key])
 
-                        for sec in [s for s in previos if s not in actuales]:
-                            etiqs_sec = set(personal_por_sector.get(sec, []))
-                            participantes = [p for p in participantes if p not in etiqs_sec]
-
-                        st.session_state[p_key] = participantes
-                        st.session_state[sp_key] = list(actuales)
-
-                    st.multiselect(
-                        "🏢 Agregar/Quitar por Sector Completo",
-                        options=sectores_disponibles,
-                        format_func=lambda s: f"{s} ({len(personal_por_sector[s])} funcionarios)",
-                        key=sec_key,
-                        on_change=sincronizar_sectores_editar,
-                        placeholder="Elige uno o más sectores para agregar o quitar..."
-                    )
+                    col_esec, col_eprog = st.columns(2)
+                    with col_esec:
+                        st.multiselect(
+                            "🏢 Agregar/Quitar por Sector",
+                            options=sectores_disponibles,
+                            format_func=lambda s: f"{s} ({len(personal_por_sector[s])} func.)",
+                            key=sec_key,
+                            on_change=sincronizar_grupos,
+                            args=(part_key, sec_key, sec_prev_key, prog_key, prog_prev_key),
+                            placeholder="Elige uno o más sectores..."
+                        )
+                    with col_eprog:
+                        st.multiselect(
+                            "🏥 Agregar/Quitar por Programa",
+                            options=programas_disponibles,
+                            format_func=lambda p: f"{p} ({len(personal_por_programa[p])} func.)",
+                            key=prog_key,
+                            on_change=sincronizar_grupos,
+                            args=(part_key, sec_key, sec_prev_key, prog_key, prog_prev_key),
+                            placeholder="Busca uno o más programas..."
+                        )
                     
                     nuevos_participantes = st.multiselect(
                         "Participantes Internos", 
@@ -521,6 +616,8 @@ def main_app():
                             st.session_state.pop(part_key, None)
                             st.session_state.pop(sec_key, None)
                             st.session_state.pop(sec_prev_key, None)
+                            st.session_state.pop(prog_key, None)
+                            st.session_state.pop(prog_prev_key, None)
                             st.success("Participantes actualizados.")
                             st.rerun()
                     
@@ -724,7 +821,7 @@ def main_app():
         st.subheader("Agregar Nuevo Personal al Sistema")
         
         # Extraer estamentos únicos existentes en la base de datos
-        est_unicos = sorted(list(set([row[3] for row in personal_data if len(row) >= 4 and row[3].strip()])))
+        est_unicos = sorted(list(set([row[idx_estamento].strip() for row in personal_data if len(row) > idx_estamento and row[idx_estamento].strip()])))
         if not est_unicos:
             est_unicos = ["Médico", "Enfermería", "TENS", "Administrativo", "Directivo"]
             
@@ -738,11 +835,27 @@ def main_app():
                 n_estamento_sel = st.selectbox("Selecciona un Estamento Existente", est_unicos)
             with col_est2:
                 n_estamento_nuevo = st.text_input("O escribe uno nuevo (reemplaza al anterior)")
+
+            col_pr1, col_pr2 = st.columns(2)
+            with col_pr1:
+                n_programas_sel = st.multiselect("Programa(s) Existentes (Opcional)", programas_disponibles)
+            with col_pr2:
+                n_programas_nuevos = st.text_input("Otros Programas (Opcional, separados por ;)", placeholder="Ej: SALA ERA; CALIDAD")
             
             if st.form_submit_button("Guardar Empleado"):
                 estamento_final = n_estamento_nuevo.strip() if n_estamento_nuevo.strip() else n_estamento_sel
+                lista_progs = list(n_programas_sel)
+                if n_programas_nuevos.strip():
+                    for p in n_programas_nuevos.split(";"):
+                        if p.strip() and p.strip() not in lista_progs:
+                            lista_progs.append(p.strip())
+                programa_final = "; ".join(lista_progs)
+
                 if n_nombre and n_correo:
-                    agregar_personal(sh_service, n_nombre, n_correo, n_sector, estamento_final)
+                    try:
+                        agregar_personal(sh_service, n_nombre, n_correo, n_sector, estamento_final, programa_final)
+                    except TypeError:
+                        agregar_personal(sh_service, n_nombre, n_correo, n_sector, estamento_final)
                     st.success("Personal agregado. Refresca la página para verlo en la lista.")
                 else:
                     st.error("El nombre y correo son obligatorios.")

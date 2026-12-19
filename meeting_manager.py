@@ -130,7 +130,7 @@ def inicializar_hojas(sheets_service):
 
     asegurar_encabezados('Reuniones', ['Timestamp', 'Titulo', 'Sala', 'Fecha Inicio', 'Fecha Fin', 'Participantes', 'Creado Por', 'Estado', 'Event ID'])
     asegurar_encabezados('Salas', ['Nombre de Sala'])
-    asegurar_encabezados('Personal', ['Nombre', 'Correo', 'Sector', 'Estamento'])
+    asegurar_encabezados('Personal', ['Nombre', 'Correo', 'Sector', 'Estamento', 'Programa'])
     asegurar_encabezados('Configuracion', ['Clave', 'Valor'])
 
 def obtener_datos(sheets_service, rango):
@@ -143,8 +143,8 @@ def agregar_sala(sheets_service, nombre):
         spreadsheetId=SPREADSHEET_ID, range='Salas!A1', 
         valueInputOption='USER_ENTERED', body=body).execute()
 
-def agregar_personal(sheets_service, nombre, correo, sector, estamento):
-    body = {'values': [[nombre, correo, sector, estamento]]}
+def agregar_personal(sheets_service, nombre, correo, sector, estamento, programa=""):
+    body = {'values': [[nombre, correo, sector, estamento, programa]]}
     sheets_service.spreadsheets().values().append(
         spreadsheetId=SPREADSHEET_ID, range='Personal!A1', 
         valueInputOption='USER_ENTERED', body=body).execute()
